@@ -25,11 +25,12 @@
 //   downAmount 0..1 how hard (analogue trigger)
 
 import * as THREE from 'three';
-import { RiderModel } from './rider.js';
+import { RiderModel, DECK_HEIGHT } from './rider.js';
 import { Ragdoll, LooseBoard } from './ragdoll.js';
 import { DS, HALF_WIDTH, GRAVEL_EDGE, RAIL_OFFSET } from './road.js';
 import { clamp, lerp } from './noise.js';
 import { TUNING } from './settings.js';
+import { BikeModel, BikePose, LooseBike, bikeStep } from './bike.js';
 
 const G = 9.81;
 const MASS = 82; // rider + board, kg
@@ -91,6 +92,8 @@ const _qa = new THREE.Quaternion();
 const _qb = new THREE.Quaternion();
 const _rv = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
+const FWD = new THREE.Vector3(0, 0, -1);
+const _qc = new THREE.Quaternion();
 
 export class Player {
   constructor(scene, road, terrain, diff = TUNING) {
@@ -106,13 +109,37 @@ export class Player {
     this.road = road;
     this.terrain = terrain;
     this.model = new RiderModel();
+    this.boardPose = this.model.solver;
     scene.add(this.model.root);
+    this.ride = 'board'; // or 'bike' (src/bike.js), see setRide
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector2(); // x, z
     this.frame = {};
     this.proj = {};
     this.events = [];
     this.reset(400);
+  }
+
+  // Swap between the longboard and the road bike. The rider stays the same;
+  // the bike's physics and pose live in src/bike.js.
+  setRide(ride) {
+    ride = ride === 'bike' ? 'bike' : 'board';
+    if (ride === this.ride) return;
+    this.ride = ride;
+    const bike = ride === 'bike';
+    if (bike && !this.bike) {
+      this.bike = new BikeModel();
+      this.bikePose = new BikePose();
+      this.model.root.add(this.bike.root);
+    }
+    if (this.bike) this.bike.root.visible = bike;
+    this.model.board.visible = !bike;
+    const m = this.model;
+    m.solver = bike ? this.bikePose : this.boardPose;
+    m.joints = m.solver.joints;
+    m.body.position.y = bike ? 0 : DECK_HEIGHT;
+    m.rig.rotation.set(0, 0, 0);
+    this.reset(this.s ?? 400);
   }
 
   reset(s) {
@@ -168,6 +195,15 @@ export class Player {
       this.model.board.quaternion.identity();
       this.boardLoose = false;
     }
+    if (this.bikeLoose) {
+      this.model.root.add(this.bike.root);
+      this.bike.root.position.set(0, 0, 0);
+      this.bike.root.quaternion.identity();
+      this.bikeLoose = false;
+    }
+    this.crankAngle = 0;
+    this.overGrip = 0;
+    this.tyreLoad = 0;
     this.ragdoll = this.looseBoard = null;
     this.model.root.quaternion.identity();
     this.applyTransform();
@@ -194,6 +230,7 @@ export class Player {
   }
 
   step(dt, input) {
+    if (this.ride === 'bike') return bikeStep(this, dt, input);
     const road = this.road;
     const d = this.diff;
     const f = road.sample(this.s, this.frame);
@@ -552,6 +589,14 @@ export class Player {
     // The rider goes limp and tumbles; the board shoots off on its own.
     const world = { road: this.road, terrain: this.terrain };
     const vel = new THREE.Vector3(v.x, 0, v.y);
+    if (this.ride === 'bike') {
+      // Let go of the bike before the ragdoll takes over the rider's root.
+      this.scene.attach(this.bike.root);
+      this.bikeLoose = true;
+      this.ragdoll = new Ragdoll(this.model, world, vel, this.s);
+      this.looseBoard = new LooseBike(this.bike, world, vel, this.s, this.lean);
+      return;
+    }
     this.ragdoll = new Ragdoll(this.model, world, vel, this.s);
     const board = this.model.board;
     this.scene.attach(board);
@@ -575,6 +620,8 @@ export class Player {
   }
 
   animate(dt) {
+    if (this.ride === 'bike') return this.animateBike(dt);
+    this.showPucks();
     const m = this.model;
     const v = this.speed;
     // Fore/aft: the body leans against the push, the brake and the drag.
@@ -611,6 +658,37 @@ export class Player {
     this.shake = Math.max(0, this.shake - dt * 2, this.wobble * 0.5);
   }
 
+  // The slide pucks on the gloves come off for the bike.
+  showPucks() {
+    const m = this.model;
+    if (!m.driver || this.pucksFor === this.ride) return;
+    this.pucksFor = this.ride;
+    m.rig.traverse((o) => {
+      if (o.isMesh && o.material?.name === 'puck') o.visible = this.ride !== 'bike';
+    });
+  }
+
+  animateBike(dt) {
+    const m = this.model;
+    this.showPucks();
+    this.leanZ = 0;
+    this.crouch = 0;
+    this.handAmount = 0;
+    this.applyTransform();
+    m.root.updateMatrixWorld(true);
+    m.pose({
+      bike: this.bike,
+      rig: m.rig,
+      tuck: this.tuck,
+      brake: this.brake,
+      push: this.push,
+      lean: this.lean,
+      lookYaw: -this.steer * 0.3, // into the turn
+    });
+    this.topSpeed = Math.max(this.topSpeed, this.speed);
+    this.shake = Math.max(0, this.shake - dt * 2);
+  }
+
   // World position of the glove on the road, or null when no hand is down.
   gloveOnRoad(out) {
     if (this.crashed || this.handAmount < 0.7) return null;
@@ -622,6 +700,17 @@ export class Player {
   applyTransform() {
     const m = this.model;
     const f = this.road.sample(this.s, this.frame);
+    if (this.ride === 'bike') {
+      m.root.position.set(this.pos.x, this.pos.y + (this.surface === 'gravel' ? -0.03 : 0), this.pos.z);
+      _n.set(f.dirX * f.grade, 1, f.dirZ * f.grade).normalize();
+      _qa.setFromUnitVectors(UP, _n);
+      _qb.setFromAxisAngle(UP, -this.yaw);
+      m.root.quaternion.copy(_qa).multiply(_qb).multiply(_qc.setFromAxisAngle(FWD, this.lean));
+      // Rig +X (the way the rider faces) points along the bike.
+      m.rig.rotation.y = Math.PI / 2;
+      this.bike.set(Math.atan(this.curvature * 0.99), this.crankAngle);
+      return;
+    }
     m.root.position.set(this.pos.x, this.pos.y + (this.surface === 'gravel' ? -0.05 : 0), this.pos.z);
     // Align to the road surface: yaw, then tilt to the road normal.
     _n.set(f.dirX * f.grade, 1, f.dirZ * f.grade).normalize();

@@ -292,3 +292,118 @@ console.log('\n== A crude autopilot down a generated road, plus step cost');
   console.log(`${crash !== null ? `crashed at ${crash.toFixed(0)} s: ${p.crashReason}` : 'survived 120 s'}, ${(p.distance / 1000).toFixed(2)} km, top ${fmt(p.topSpeed)}, max lateral ${(maxLat / 9.81).toFixed(2)} g`);
   console.log(`${ms.toFixed(3)} ms per 60 Hz frame of physics + pose (this machine)`);
 }
+
+// ---------------------------------------------------------------- road bike
+// The same straight test road, riding the bike (src/bike.js) instead.
+function makeBike(grade, speed = 6) {
+  const p = make(grade, speed);
+  p.setRide('bike');
+  p.reset(100);
+  p.d = 0;
+  p.pos.x = 0;
+  p.vel.set(0, -speed);
+  p.yaw = 0;
+  return p;
+}
+console.log('\n== Road bike: straight-line speed (60 s from 20 km/h)');
+for (const grade of [0, 0.05, 0.08, 0.12]) {
+  const row = [];
+  for (const [name, inp] of [['hoods', {}], ['tuck', { tuck: 1 }], ['pedalling', { push: true }]]) {
+    const p = makeBike(grade, 5.5);
+    run(p, 60, (pp) => ({ ...inp, steer: keepLane(pp) }));
+    row.push(`${name} ${fmt(p.speed)}${p.crashed ? ' (crashed: ' + p.crashReason + ')' : ''}`);
+  }
+  console.log(`grade ${String(grade * 100).padStart(2)}%: ${row.join('  ')}`);
+}
+console.log('\n== Road bike: braking from 70 km/h on 8%');
+for (const amt of [0.3, 0.6, 1]) {
+  const p = makeBike(0.08, 70 / 3.6);
+  let t30 = null;
+  run(p, 10, (pp) => ({ down: true, downAmount: amt, steer: keepLane(pp) }), (pp, t) => {
+    if (t30 === null && pp.speed < 30 / 3.6) t30 = t;
+  });
+  console.log(`brake ${amt}: to 30 km/h in ${t30 === null ? 'never' : t30.toFixed(1) + ' s'}${p.crashed ? ', crashed: ' + p.crashReason : ''}`);
+}
+console.log('\n== Road bike: full lock on the flat (1.5 s)');
+for (const kmh of [10, 30, 50, 70]) {
+  const p = makeBike(0, kmh / 3.6);
+  const samples = [];
+  run(p, 1.5, { steer: 1 }, (pp, t) => samples.push([t, pp.yawRate]));
+  const steady = samples[samples.length - 1][1];
+  const t90 = samples.find(([, r]) => r > 0.9 * steady)?.[0];
+  console.log(`${String(kmh).padStart(3)} km/h: radius ${(p.speed / steady).toFixed(1).padStart(5)} m, lat ${((p.speed * steady) / 9.81).toFixed(2)} g, turn-in ${t90?.toFixed(2)} s, lean ${(p.lean * 57.3).toFixed(0)}°`);
+}
+console.log('\n== Road bike: leaned over at 50 km/h (1 s at a given steer), then brake for 1.5 s');
+for (const steer of [0.4, 1]) {
+  const row = [];
+  for (const amt of [0.3, 0.6, 1]) {
+    const p = makeBike(0, 50 / 3.6);
+    run(p, 1, { steer });
+    p.pos.x = 0;
+    const c = run(p, 1.5, (pp) => {
+      pp.pos.x = 0; // stay on the test road
+      return { steer, down: true, downAmount: amt };
+    });
+    row.push(`brake ${amt} ${c !== null ? 'LOWSIDE' : 'ok'}`);
+  }
+  console.log(`steer ${steer}: ${row.join('  ')}`);
+}
+console.log('\n== Road bike: full lock through grit at 40 km/h');
+{
+  const row = [];
+  for (const dirt of [0.2, 0.5, 1]) {
+    const p = makeBike(0, 40 / 3.6);
+    run(p, 1, { steer: 1 });
+    p.road.dirtAt = () => dirt;
+    const c = run(p, 1.5, (pp) => {
+      pp.pos.x = 0;
+      return { steer: 1 };
+    });
+    const q = makeBike(0, 40 / 3.6);
+    run(q, 1, { steer: 0.5 });
+    q.road.dirtAt = () => dirt;
+    const c2 = run(q, 1.5, (pp) => {
+      pp.pos.x = 0;
+      return { steer: 0.5 };
+    });
+    row.push(`grit ${dirt}: full lock ${c !== null ? 'LOWSIDE' : 'ok'}, half ${c2 !== null ? 'LOWSIDE' : 'ok'}`);
+  }
+  console.log(row.join('  |  '));
+}
+console.log('\n== Road bike: pedalling from a standstill on the flat');
+{
+  const p = makeBike(0, 0);
+  const out = [];
+  let n = 0;
+  run(p, 20, { push: true }, () => {
+    if (++n % 240 === 0) out.push(fmt(p.speed));
+  });
+  console.log(`every 4 s: ${out.join(' | ')}`);
+}
+console.log('\n== Road bike: autopilot down the generated road');
+{
+  const road = new Road(42);
+  road.ensure(9000);
+  const p = new Player(scene, road, terrain, TUNING);
+  p.setRide('bike');
+  p.reset(400);
+  const f = {};
+  let maxLat = 0;
+  const crash = run(p, 120, (pp) => {
+    road.sample(pp.s + Math.max(4, pp.speed * 0.6), f);
+    // Brake for the tightest bend in the next few seconds, before reaching it.
+    let kMax = 0;
+    for (let a = 0; a < 20 + pp.speed * 3; a += 5) kMax = Math.max(kMax, Math.abs(road.sample(pp.s + a, {}).kappa));
+    const travel = Math.atan2(pp.vel.x, -pp.vel.y);
+    const hErr = Math.atan2(Math.sin(f.heading - travel), Math.cos(f.heading - travel));
+    const need = kMax * pp.speed * pp.speed;
+    const leaned = Math.abs(pp.lean) > 0.3;
+    return {
+      steer: Math.max(-1, Math.min(1, 1.6 * hErr - 0.2 * (pp.d - 1.75) + f.kappa * 4)),
+      tuck: need < 3 ? 1 : 0,
+      down: need > 4.5,
+      downAmount: leaned ? 0.3 : 0.8,
+    };
+  }, (pp) => (maxLat = Math.max(maxLat, Math.abs(pp.accLocal.x))));
+  console.log(`${crash !== null ? `crashed at ${crash.toFixed(0)} s: ${p.crashReason}` : 'survived 120 s'}, ${(p.distance / 1000).toFixed(2)} km, top ${fmt(p.topSpeed)}, max lateral ${(maxLat / 9.81).toFixed(2)} g`);
+}

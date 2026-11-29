@@ -45,7 +45,8 @@
 
     <div id="title" class="panel wide hidden">
       <h1>POWERSLIDE</h1>
-      <p class="tag">Downhill longboarding</p>
+      <p id="title-tag" class="tag">Downhill longboarding</p>
+      <div class="opt-row title-ride"><label>Ride</label><div id="title-ride" class="seg"></div></div>
       <p id="pad-rec"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 7h9a4.5 4.5 0 0 1 4.4 3.6l1 5a2.6 2.6 0 0 1-4.6 2.1L15.6 16H8.4l-1.7 1.7a2.6 2.6 0 0 1-4.6-2.1l1-5A4.5 4.5 0 0 1 7.5 7z"/><path d="M7.5 10v3M6 11.5h3"/><circle cx="16" cy="10.6" r=".4"/><circle cx="17.4" cy="12.6" r=".4"/></svg><span class="rec">Controller recommended</span><span class="on">Controller connected</span></p>
       <div id="biomes"></div>
       <div class="btns">
@@ -66,6 +67,7 @@
     <div id="settings" class="panel hidden">
       <h2>SETTINGS</h2>
       <div class="opts">
+        <div class="opt-row"><label>Ride</label><div id="opt-ride" class="seg"></div></div>
         <div class="opt-row"><label>Speed</label><div id="opt-units" class="seg"></div></div>
         <div class="opt-row"><label>Graphics</label><div id="opt-quality" class="seg"></div></div>
         <div id="opt-volume"></div>
@@ -124,6 +126,7 @@
       </table>
       <p class="small">Tuck for speed, slide to scrub it before the bends. Stay in your lane, watch for cars and pass close for bonus points.</p>
       <p class="small">Above about 45 mph (72 km/h) the board can get speed wobbles: tuck, stay smooth or throw a slide. Steer out of a slide to close it before you let go, or the wheels hook up and throw you.</p>
+      <p class="small"><b>On the road bike</b> (pick it on the title screen or in Settings): push or tap to pedal, tuck the same way as on the board, and brake with <kbd>S</kbd>, <kbd>LT</kbd> or by sliding back. There's no powerslide, so brake before the bends: braking hard while leaned over, or leaning hard through grit, slides the tyres out.</p>
       <button id="help-back" class="secondary">BACK</button>
     </div>
 

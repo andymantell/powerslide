@@ -379,7 +379,9 @@ export class Audio {
 
     // Wheels: a roar that rises with speed, grainier on a bumpy road.
     const texture = Math.sqrt(rough);
-    this.set(this.roll.g, 'gain', Math.min(0.8, v * 0.033) * (0.5 + 0.5 * texture) * (onGravel ? 0.4 : 1) * (1 - slideAmt * 0.5));
+    // Thin road tyres hum far quieter than urethane, and a bike has no footbrake.
+    const bike = p.ride === 'bike';
+    this.set(this.roll.g, 'gain', (bike ? 0.4 : 1) * Math.min(0.8, v * 0.033) * (0.5 + 0.5 * texture) * (onGravel ? 0.4 : 1) * (1 - slideAmt * 0.5));
     this.set(this.roll.src, 'playbackRate', wheelRate);
     this.set(this.roll.f, 'frequency', (1500 + v * 400) / (rough > 1.5 ? 1.5 : 1));
     this.set(this.rumble.g, 'gain', Math.min(0.5, v * 0.02) * clamp(rough - 0.8, 0, 1.2));
@@ -427,7 +429,7 @@ export class Audio {
     this.set(this.splash.src, 'playbackRate', clamp(0.8 + v * 0.03, 0.8, 1.4));
 
     // Footbrake: a shoe sole juddering along the road.
-    this.set(this.shoe.g, 'gain', crashed ? 0 : (p.brake || 0) * Math.min(1, v / 3) * 0.5 * (0.7 + Math.random() * 0.3), 0.02);
+    this.set(this.shoe.g, 'gain', crashed || bike ? 0 : (p.brake || 0) * Math.min(1, v / 3) * 0.5 * (0.7 + Math.random() * 0.3), 0.02);
     this.set(this.shoe.src, 'playbackRate', clamp(0.8 + v * 0.03, 0.8, 1.4));
 
     // Pushing: the foot plants and scuffs back.

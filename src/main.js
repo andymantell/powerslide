@@ -143,8 +143,10 @@ const game = {
 };
 audio.muted = game.muted;
 // The endless best is kept for each mix of settings.
+// The road bike keeps its own endless bests.
+const bestKeyFor = (cfg) => bestKey(cfg) + (player.ride === 'bike' ? '.bike' : '');
 const loadBest = () => {
-  const key = bestKey(endless);
+  const key = bestKeyFor(endless);
   return store.get(key, key === 'powerslide.best.endless' ? store.get('powerslide.best.pro', 0) : 0);
 };
 game.best = loadBest();
@@ -395,6 +397,29 @@ addEventListener('click', (e) => {
   if (!b || b.classList.contains('slider') || b.closest('#hud')) return;
   audio.ui(b.classList.contains('secondary') || /back|menu|quit/.test(b.id) ? 'back' : 'click');
 });
+// Ride: the longboard or the road bike (src/bike.js), picked on the title
+// screen or in settings.
+const RIDES = [['board', 'Longboard'], ['bike', 'Road bike']];
+for (const id of ['opt-ride', 'title-ride']) {
+  $(id).replaceChildren(
+    ...RIDES.map(([key, label]) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.onclick = () => setRide(key);
+      return b;
+    }),
+  );
+}
+function setRide(key) {
+  player.setRide(key);
+  store.set('powerslide.ride', player.ride);
+  for (const id of ['opt-ride', 'title-ride']) [...$(id).children].forEach((b, i) => b.classList.toggle('on', RIDES[i][0] === player.ride));
+  document.body.classList.toggle('on-bike', player.ride === 'bike');
+  $('title-tag').textContent = player.ride === 'bike' ? 'Downhill on a road bike' : 'Downhill longboarding';
+  game.best = loadBest();
+}
+setRide(store.get('powerslide.ride', 'board'));
+
 // Steering on touch screens: swipe (the default) or tilt.
 const STEER_MODES = [[false, 'Swipe'], [true, 'Tilt']];
 $('opt-steer').replaceChildren(
@@ -768,7 +793,7 @@ function endRun() {
     const isBest = sc > game.best;
     if (isBest) {
       game.best = sc;
-      store.set(bestKey(endless), sc);
+      store.set(bestKeyFor(endless), sc);
     }
     $('crash-stats').innerHTML = `Score <b>${sc}</b>${isBest ? ' — new best!' : ''}<br>
       Distance <b>${((player.distance - game.runStartDist) / 1000).toFixed(2)} km</b><br>
@@ -1187,7 +1212,10 @@ function updateHud(dt) {
   }
   $('progress').classList.toggle('hidden', !game.level);
   let st = '';
-  if (player.slideMode) st = 'SLIDE';
+  const onBike = player.ride === 'bike';
+  if (onBike && player.sliding) st = 'TYRES SLIPPING!';
+  else if (onBike && player.brake > 0.3) st = 'BRAKING';
+  else if (player.slideMode) st = 'SLIDE';
   else if (player.sliding) st = 'DRIFT';
   else if (player.tuck > 0.6) st = 'TUCK';
   else if (player.airbrake > 0.6) st = 'AIR BRAKE';
@@ -1200,7 +1228,7 @@ function updateHud(dt) {
   if (wobbling) st = 'WOBBLE!';
   else if (player.dirt > 0.3 && !player.crashed) st = 'GRIT';
   $('state').textContent = st;
-  $('state').classList.toggle('warn', wobbling || risk || st === 'GRIT');
+  $('state').classList.toggle('warn', wobbling || risk || st === 'GRIT' || st === 'TYRES SLIPPING!');
   if (game.hintTimer > 0) {
     game.hintTimer -= dt;
     if (game.hintTimer <= 0) $('hint').textContent = '';
@@ -1416,11 +1444,9 @@ function frame(now) {
 
     if (!game.hintShown && player.speed > 16 && game.mode === 'play') {
       game.hintShown = true;
-      hint(
-        document.body.classList.contains('is-touch') && !document.body.classList.contains('has-pad')
-          ? 'Getting fast! Ease back to air brake, or flick back to powerslide'
-          : 'Getting fast! Hold SPACE to powerslide and scrub speed before bends',
-      );
+      const touch = document.body.classList.contains('is-touch') && !document.body.classList.contains('has-pad');
+      if (player.ride === 'bike') hint(touch ? 'Getting fast! Drag back to brake, before the bend, not in it' : 'Getting fast! Brake before the bends: braking hard while leaned over slides the tyres out');
+      else hint(touch ? 'Getting fast! Ease back to air brake, or flick back to powerslide' : 'Getting fast! Hold SPACE to powerslide and scrub speed before bends');
     }
   } else {
     // Menus: let the rider idle on the road.
@@ -1430,7 +1456,9 @@ function frame(now) {
   }
 
   // Marks & dust.
-  if (!player.boardLoose) {
+  if (player.ride === 'bike') {
+    if (!player.bikeLoose) player.bike.contacts(wheelPos);
+  } else if (!player.boardLoose) {
     for (let i = 0; i < 4; i++) {
       player.model.wheels[i].getWorldPosition(wheelPos[i]);
       wheelPos[i].y -= WHEEL_R;

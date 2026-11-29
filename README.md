@@ -47,6 +47,18 @@ Enter to select, and B or Esc to go back.
 **Settings** (from the title screen): speed in mph (the default) or km/h, and
 graphics.
 
+### Road bike
+
+The title screen and Settings both have a **Ride** choice: the longboard or a
+road bike (`src/bike.js`, model from `tools/blender/bike.py`). The bike uses the
+same controls with different jobs: push (`W` when slow, `A`, a tap) pedals until
+the gears spin out at about 60 km/h, tuck (`W` when fast, `RT`, drag forward) gets
+into the drops, and brake (`S`, `LT`, drag back) pulls both brakes. There is no
+slide. Steering leans the bike over, and the tyres share their grip between
+cornering and braking: brake hard while leaned over, or lean hard through grit
+or meltwater, and they slide out (a lowside). Braking bolt upright only skids.
+Level stars are shared between the two rides; endless bests are kept apart.
+
 **Xbox:** Edge on Xbox may use the controller to move a cursor rather than
 passing it to the game. If so, hold the Menu button (or select the controller
 icon in the address bar) and choose *Use game controls*. The game shows this

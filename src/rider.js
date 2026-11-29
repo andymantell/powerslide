@@ -106,7 +106,7 @@ const riderParts = new GLTFLoader().loadAsync(RIDER_URL).then((gltf) => {
     shoeUpper: new THREE.MeshStandardMaterial({ color: '#16161a', roughness: 0.75 }),
     shoeSole: new THREE.MeshStandardMaterial({ color: '#e8e4da', roughness: 0.85 }),
     gloveLeather: new THREE.MeshStandardMaterial({ color: '#141416', roughness: 0.6 }),
-    puck: new THREE.MeshStandardMaterial({ color: '#1f5fd6', roughness: 0.35 }),
+    puck: Object.assign(new THREE.MeshStandardMaterial({ color: '#1f5fd6', roughness: 0.35 }), { name: 'puck' }),
   };
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
