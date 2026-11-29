@@ -57,7 +57,7 @@ export function updateLamps(props, camera, px, pz) {
   const L = uniforms.uLampV.value;
   const best = [];
   if (arr) {
-    for (let i = 0; i < arr.length; i += 5) {
+    for (let i = 0; i < arr.length; i += props.stride) {
       const s = arr[i + 4], yaw = arr[i + 3];
       // The head hangs 1.6 m out on the arm, 7.86 m up (props_suburbs.py).
       const x = arr[i] + Math.sin(yaw) * 1.6 * s, z = arr[i + 2] + Math.cos(yaw) * 1.6 * s;

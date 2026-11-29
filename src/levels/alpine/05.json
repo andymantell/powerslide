@@ -34,7 +34,7 @@
   "props": [
     {"scatter": ["cow", "cow_dun"], "from": 50, "to": 600, "near": 18, "far": 70, "count": 8},
     {"type": "chalet_small", "at": 640, "d": 20},
-    {"type": "bench", "at": 900, "d": 0}
+    {"type": "bench", "at": 900, "d": 7.5}
   ],
   "terrain": {"treeDensity": 0.7},
   "sky": {"time": "dawn", "weather": "mist"},

@@ -227,6 +227,14 @@ Biomes and their rules (tightest bend, slope range) are in `src/biomes.js`.
   single props, rows (`"face": "road"` for houses), scatters and props at
   every tight bend. `"side": "valley"` keeps a prop off the mountain side. Every tight bend also gets
   chevrons and a warning sign on its own (`"chevrons": false` turns them off).
+  Props settle on their feet: animals, bales, logs and vehicles lean with
+  the slope, everything else sinks until no foot is in the air. A building
+  placed inside another (or a boulder, tree or tram inside a building) is
+  dropped, keeping the one nearer the road. `street_tree`, `oak`, `oak_big`
+  and `hawthorn` grow as the biome's own trees where it has that species.
+  Check a level with `node tools/props/audit.mjs <id|biome,...> out.json`
+  (feet in the air, ground up the walls, props on the asphalt, in water or
+  inside each other).
 - `terrain` tweaks the biome's ground for one level: `treeDensity`, `treeClear`
   (how close to the road trees grow), `relief`,
   `maxRelief` and `snowLine` (metres above the road).

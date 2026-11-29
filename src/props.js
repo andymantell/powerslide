@@ -17,6 +17,16 @@ const CARD_PROPS = {
   gorse_big: ['gorse_twig', () => gorseGeometry(1.6, 2)],
 };
 
+// Trees placed as props are grown with the biome's own trees (src/forest.js)
+// where it has a fitting species, as the same height as the prop: the old
+// rounded-blob models stood out among them. Type -> species (null: any).
+const TREES = {
+  street_tree: null,
+  oak: ['oak', 'dwarfoak'],
+  oak_big: ['oak', 'dwarfoak'],
+  hawthorn: ['hawthorn'],
+};
+
 const MODEL = new URL('./assets/models/props.glb', import.meta.url).href;
 // Each biome's own props (tools/blender/props_<biome>.py), loaded on top.
 const PACKS = {
@@ -390,6 +400,29 @@ export const PROP_TYPES = {
 };
 
 const DEG = Math.PI / 180;
+const _q = new THREE.Quaternion();
+const _lean = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+const _n = new THREE.Vector3();
+const _pos = new THREE.Vector3();
+const _sc = new THREE.Vector3();
+
+// Props that lean with the slope they stand on, as animals, bales, log piles,
+// boats pulled up on a bank and parked vehicles do, by up to MAX_TILT (logs
+// further). The rest stand upright and sink until none of their feet is in
+// the air.
+const TILTS = /^(cow|sheep|pony|ibex|marmot|stbernard|duck|haybale|logstack|log_stack|log_pile|timber_stack|fallen_log|woodpile|peat|rowboat|canoe|dinghy|tractor|van$|milk_float|pickup|camper|ice_cream_van|logging_truck|log_loader|snowplough|car_|lobster_pots|fish_boxes|crates|churns)/;
+const MAX_TILT = Math.tan(14 * DEG);
+// A log lies along any slope it rolled to rest on.
+const LOGS = /^(logstack|log_stack|log_pile|fallen_log|timber_stack|woodpile)/;
+// Vehicles: parked on a slope they barely lean (a van tipped into a lawn
+// looked worse than one wheel off the ground).
+const CARS = /^(tractor|van$|milk_float|pickup|camper|ice_cream_van|logging_truck|log_loader|snowplough|car_)/;
+// Things that never belong inside a building: if one is placed in one, it goes.
+const LOOSE = new RegExp(`${TILTS.source}|^(oak|street_tree|hawthorn|boulder|rock\\d|saguaro|joshua|barrel_cactus|prickly_pear|sagebrush|tumbleweed|gorse|bracken|stump|sapling|fireweed|tram$|tram_red|bin_|compost|bench|picnic)`);
+// Each placed prop is STRIDE floats in Props.items: x, y, z, yaw, scale and
+// the x and z of the ground normal it leans to (0, 0 standing upright).
+export const STRIDE = 7;
 
 export class Props {
   constructor(scene, renderer, terrain, pack = null) {
@@ -397,9 +430,13 @@ export class Props {
     this.terrain = terrain;
     this.mat = createPropMaterial(renderer);
     this.geos = new Map();
+    this.feet = new Map(); // type -> footprint (see footprint())
+    this.stride = STRIDE;
     this.meshes = new Map(); // type -> InstancedMesh
-    this.items = new Map(); // type -> Float32Array [x, y, z, yaw, scale] * n
+    this.items = new Map(); // type -> Float32Array [x, y, z, yaw, scale, nx, nz] * n
     this.list = []; // { type, x, y, z, yaw, scale } while building a level
+    this.trees = []; // trees handed to the forest (see TREES)
+    this.forest = null; // set by main.js
     this.lastX = Infinity;
     this.lastZ = Infinity;
     this.antialias = renderer.getContextAttributes?.()?.antialias;
@@ -460,6 +497,7 @@ export class Props {
   // Buildings: a level terrace on the slope and a keep-out circle. Call once
   // all props are added and before the terrain tiles build.
   shape() {
+    this.dedupe();
     const t = this.terrain;
     // Level at the ground height under the middle of each building, all
     // measured before any terrace goes in: on a steep street a row of
@@ -477,20 +515,92 @@ export class Props {
     t.mods.push(...pads);
   }
 
+  // Buildings that stand in each other (a back row of houses jittered into
+  // one another showed walls through walls and two front doors in one
+  // house): the one nearer the road stays, the other goes. Then loose
+  // things placed inside a building that stays go too (a tram parked in a
+  // terrace, boulders in a motel, an oak tree in a semi).
+  dedupe() {
+    const road = this.terrain?.road;
+    if (!road) return;
+    const f = {};
+    const box = (p) => {
+      const fp = this.footprint(p.type);
+      if (!fp || !isFinite(fp.box[0])) return null;
+      return { p, fp, c: Math.cos(p.yaw), s: Math.sin(p.yaw), near: road.field(p.x, p.z, f).dist };
+    };
+    // Share of a's footprint (a 6 x 6 grid over its box) inside b's, 50 cm in from b's edges.
+    const inside = (a, b) => {
+      const [x0, x1, z0, z1] = a.fp.box;
+      const [u0, u1, v0, v1] = b.fp.box;
+      let hits = 0;
+      for (let i = 0; i < 6; i++)
+        for (let j = 0; j < 6; j++) {
+          const lx = (x0 + ((x1 - x0) * (i + 0.5)) / 6) * a.p.scale, lz = (z0 + ((z1 - z0) * (j + 0.5)) / 6) * a.p.scale;
+          const dx = a.p.x + lx * a.c + lz * a.s - b.p.x, dz = a.p.z - lx * a.s + lz * a.c - b.p.z;
+          const bx = (dx * b.c - dz * b.s) / b.p.scale, bz = (dx * b.s + dz * b.c) / b.p.scale;
+          if (bx > u0 + 0.5 && bx < u1 - 0.5 && bz > v0 + 0.5 && bz < v1 - 0.5) hits++;
+        }
+      return hits / 36;
+    };
+    // Whether the point x, z is inside b's footprint (50 cm in from its edges).
+    const within = (x, z, b) => {
+      const [u0, u1, v0, v1] = b.fp.box;
+      const dx = x - b.p.x, dz = z - b.p.z;
+      const bx = (dx * b.c - dz * b.s) / b.p.scale, bz = (dx * b.s + dz * b.c) / b.p.scale;
+      return bx > u0 + 0.5 && bx < u1 - 0.5 && bz > v0 + 0.5 && bz < v1 - 0.5;
+    };
+    const reach = (a) => Math.max(Math.abs(a.fp.box[0]), Math.abs(a.fp.box[1]), Math.abs(a.fp.box[2]), Math.abs(a.fp.box[3])) * Math.SQRT2 * a.p.scale;
+    const near = (a, b) => Math.hypot(a.p.x - b.p.x, a.p.z - b.p.z) < reach(a) + reach(b);
+    const clash = (a, b) => near(a, b) && Math.max(inside(a, b), inside(b, a)) > 0.15;
+    // Buildings with walls (not a car park or a fairground ride's base).
+    const homes = this.list
+      .filter((p) => PROP_TYPES[p.type].pad && p.y === null && this.footprint(p.type)?.height > 3)
+      .map(box)
+      .filter(Boolean)
+      .sort((a, b) => a.near - b.near);
+    const kept = [];
+    const drop = new Set();
+    for (const h of homes) {
+      if (kept.some((k) => clash(h, k))) drop.add(h.p);
+      else kept.push(h);
+    }
+    for (const p of this.list) {
+      if (drop.has(p) || PROP_TYPES[p.type].pad || p.y !== null || !LOOSE.test(p.type)) continue;
+      const b = box(p);
+      if (!b) continue;
+      const big = (b.fp.box[1] - b.fp.box[0]) * (b.fp.box[3] - b.fp.box[2]) * p.scale * p.scale > 6;
+      if (kept.some((k) => (big ? clash(b, k) : near(b, k) && within(p.x, p.z, k)))) drop.add(p);
+    }
+    if (drop.size) this.list = this.list.filter((p) => !drop.has(p));
+  }
+
   // Settles the remaining props on the finished terrain and fills the meshes.
   // append (endless, which dresses the road a stretch at a time): add these
   // to the props already placed instead of replacing them.
   finish(append = false) {
     // A new level starts from nothing: props of a type it doesn't use would
     // otherwise linger at the old road's positions, floating in its sky.
-    if (!append) this.items.clear();
+    if (!append) {
+      this.items.clear();
+      this.trees = [];
+    }
     const by = new Map();
+    const forest = this.forest;
     for (const p of this.list) {
-      if (p.y === null) p.y = this.terrain.heightAt(p.x, p.z);
+      if (p.type in TREES && forest?.grows(TREES[p.type])) {
+        const geo = this.geos.get(p.type);
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        const y = p.y ?? this.terrain.heightAt(p.x, p.z);
+        this.trees.push({ x: p.x, y: y - 0.1, z: p.z, h: geo.boundingBox.max.y * p.scale, yaw: p.yaw, species: TREES[p.type] });
+        continue;
+      }
+      if (p.y === null) this.settle(p);
       if (!by.has(p.type)) by.set(p.type, append && this.items.has(p.type) ? [...this.items.get(p.type)] : []);
-      by.get(p.type).push(p.x, p.y, p.z, p.yaw, p.scale);
+      by.get(p.type).push(p.x, p.y, p.z, p.yaw, p.scale, p.nx ?? 0, p.nz ?? 0);
     }
     for (const [type, arr] of by) this.items.set(type, new Float32Array(arr));
+    forest?.plant(this.trees);
     if (!append) {
       for (const [type, mesh] of this.meshes) {
         if (!by.has(type)) mesh.count = 0;
@@ -499,13 +609,103 @@ export class Props {
     this.lastX = Infinity;
   }
 
+  // What a prop type stands on: its vertices within 20 cm of its lowest
+  // point, thinned on a 25 cm grid (local x, y, z each), and the box (x0, x1,
+  // z0, z1) of everything in its bottom 2.5 m, which is what could block a
+  // road or run into another prop.
+  footprint(type) {
+    if (this.feet.has(type)) return this.feet.get(type);
+    const geo = this.geos.get(type);
+    if (!geo) return null;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const b = geo.boundingBox;
+    const pos = geo.attributes.position;
+    const grid = new Map();
+    const box = [Infinity, -Infinity, Infinity, -Infinity];
+    const top = Math.max(b.min.y, 0) + 2.5;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      if (y < b.min.y + 0.2) grid.set(`${Math.round(x * 4)},${Math.round(z * 4)}`, [x, y, z]);
+      if (y < top) {
+        box[0] = Math.min(box[0], x);
+        box[1] = Math.max(box[1], x);
+        box[2] = Math.min(box[2], z);
+        box[3] = Math.max(box[3], z);
+      }
+    }
+    const all = [...grid.values()];
+    const k = Math.max(1, Math.ceil(all.length / 32));
+    const fp = { base: all.filter((_, i) => i % k === 0), box, size: Math.max(b.max.x - b.min.x, b.max.z - b.min.z), height: b.max.y - Math.max(0, b.min.y), tilt: TILTS.test(type) };
+    this.feet.set(type, fp);
+    return fp;
+  }
+
+  // Sets the height (and lean) of a prop with none given. Measured only at
+  // its middle, a cow on a hillside stood with its downhill legs in the air
+  // and a cactus on a bank floated; now its feet are measured. Leaning
+  // props tip to the slope under their feet; upright ones sink until the
+  // lowest foot touches. Big landforms (tors, mesas) carry their own aprons
+  // into the ground and keep the height at their middle.
+  settle(p) {
+    const t = this.terrain;
+    const hc = t.heightAt(p.x, p.z);
+    p.y = hc;
+    const fp = this.footprint(p.type);
+    if (!fp || fp.base.length < 2 || fp.size * p.scale > 14) return;
+    const c = Math.cos(p.yaw), s = Math.sin(p.yaw), sc = p.scale;
+    const pts = fp.base.map(([lx, ly, lz]) => {
+      const X = (lx * c + lz * s) * sc, Z = (-lx * s + lz * c) * sc;
+      return [X, ly * sc, Z, t.heightAt(p.x + X, p.z + Z)];
+    });
+    if (fp.tilt) {
+      // Least-squares plane h = a + bx X + bz Z through the ground under the feet.
+      let n = 0, sx = 0, sz = 0, sh = 0, sxx = 0, szz = 0, sxz = 0, sxh = 0, szh = 0;
+      for (const [X, , Z, h] of pts) {
+        n++;
+        sx += X; sz += Z; sh += h;
+        sxx += X * X; szz += Z * Z; sxz += X * Z; sxh += X * h; szh += Z * h;
+      }
+      const mx = sx / n, mz = sz / n, mh = sh / n;
+      const cxx = sxx / n - mx * mx, czz = szz / n - mz * mz, cxz = sxz / n - mx * mz;
+      const cxh = sxh / n - mx * mh, czh = szh / n - mz * mh;
+      const det = cxx * czz - cxz * cxz;
+      let bx = 0, bz = 0;
+      if (det > 1e-4) {
+        bx = (cxh * czz - czh * cxz) / det;
+        bz = (czh * cxx - cxh * cxz) / det;
+      } else if (cxx > czz && cxx > 1e-4) bx = cxh / cxx; // feet in a line (a log): lean along it
+      else if (czz > 1e-4) bz = czh / czz;
+      const g = Math.hypot(bx, bz);
+      const most = LOGS.test(p.type) ? Math.tan(35 * DEG) : CARS.test(p.type) ? Math.tan(6 * DEG) : MAX_TILT;
+      if (g > most) {
+        bx *= most / g;
+        bz *= most / g;
+      }
+      const a = mh - bx * mx - bz * mz;
+      const len = Math.hypot(bx, 1, bz);
+      p.nx = -bx / len;
+      p.nz = -bz / len;
+      // Down until no foot floats (where the lean was capped or the ground is bumpy).
+      let up = -Infinity;
+      for (const [X, Y, Z, h] of pts) up = Math.max(up, a + Y + bx * X + bz * Z - h);
+      p.y = a - Math.min(CARS.test(p.type) ? 0.3 : 1, Math.max(0, up));
+    } else {
+      // Upright: down until the lowest foot touches the ground (a base built
+      // to sink in a little already reaches below), never lower than 1.5 m
+      // under the middle.
+      let lo = Infinity;
+      for (const [, Y, , h] of pts) lo = Math.min(lo, h - Y);
+      p.y = Math.max(Math.min(hc, lo), hc - 1.5);
+    }
+  }
+
   // A check for props that don't sit on the ground: every instance more than
   // `tol` m above or below the terrain under it, as { type, x, z, off }.
   // Run it from the console: __powerslide.props.floating().
   floating(tol = 1) {
     const out = [];
     for (const [type, arr] of this.items) {
-      for (let i = 0; i < arr.length; i += 5) {
+      for (let i = 0; i < arr.length; i += STRIDE) {
         const off = arr[i + 1] - this.terrain.heightAt(arr[i], arr[i + 2]);
         if (Math.abs(off) > tol) out.push({ type, x: arr[i], z: arr[i + 2], off: Math.round(off * 10) / 10 });
       }
@@ -518,14 +718,19 @@ export class Props {
   prune(keep) {
     for (const [type, arr] of this.items) {
       const out = [];
-      for (let i = 0; i < arr.length; i += 5) if (keep(arr[i], arr[i + 2])) out.push(arr[i], arr[i + 1], arr[i + 2], arr[i + 3], arr[i + 4]);
+      for (let i = 0; i < arr.length; i += STRIDE) if (keep(arr[i], arr[i + 2])) out.push(...arr.subarray(i, i + STRIDE));
       if (out.length < arr.length) this.items.set(type, new Float32Array(out));
     }
+    const n = this.trees.length;
+    this.trees = this.trees.filter((t) => keep(t.x, t.z));
+    if (this.trees.length < n) this.forest?.plant(this.trees);
   }
 
   clear() {
     this.items.clear();
     this.list = [];
+    this.trees = [];
+    this.forest?.plant([]);
     for (const mesh of this.meshes.values()) mesh.count = 0;
   }
 
@@ -549,6 +754,15 @@ export class Props {
     return m;
   }
 
+  // The placement of the prop at arr[i..] (an Props.items list) as a matrix:
+  // turned to its yaw, then leant to its ground normal.
+  static matrix(arr, i, m = new THREE.Matrix4()) {
+    _q.setFromAxisAngle(_up, arr[i + 3]);
+    const nx = arr[i + 5], nz = arr[i + 6];
+    if (nx || nz) _q.premultiply(_lean.setFromUnitVectors(_up, _n.set(nx, Math.sqrt(Math.max(0, 1 - nx * nx - nz * nz)), nz)));
+    return m.compose(_pos.set(arr[i], arr[i + 1], arr[i + 2]), _q, _sc.setScalar(arr[i + 4]));
+  }
+
   // Refills the instance lists with what's within each type's draw distance.
   update(px, pz, force = false) {
     if (!force && Math.hypot(px - this.lastX, pz - this.lastZ) < 30) return;
@@ -556,21 +770,15 @@ export class Props {
     this.lastX = px;
     this.lastZ = pz;
     const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const pos = new THREE.Vector3();
-    const sc = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
     for (const [type, arr] of this.items) {
       const far2 = PROP_TYPES[type].far ** 2;
-      const mesh = this.mesh(type, arr.length / 5);
+      const mesh = this.mesh(type, arr.length / STRIDE);
       if (!mesh) continue;
       let n = 0;
-      for (let i = 0; i < arr.length; i += 5) {
+      for (let i = 0; i < arr.length; i += STRIDE) {
         const x = arr[i], z = arr[i + 2];
         if ((x - px) ** 2 + (z - pz) ** 2 > far2) continue;
-        q.setFromAxisAngle(up, arr[i + 3]);
-        m.compose(pos.set(x, arr[i + 1], z), q, sc.setScalar(arr[i + 4]));
-        mesh.setMatrixAt(n++, m);
+        mesh.setMatrixAt(n++, Props.matrix(arr, i, m));
       }
       mesh.count = n;
       mesh.instanceMatrix.needsUpdate = true;

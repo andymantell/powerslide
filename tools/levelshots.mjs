@@ -7,7 +7,8 @@
 // or v_back_up_side_ahead_lookUp_lookSide for any other camera (metres from
 // the rider along, up and across the road, + right).
 // Without `at`, it shoots five points spread along the level.
-//   SHOT_URL (default http://localhost:5173/), SHOT_DPR (2 = iPad) and SHOT_QUERY
+//   SHOT_URL (default http://localhost:5173/), SHOT_DPR (2 = iPad), SHOT_SIZE
+//   (viewport, default 1280x720; 1024x768 is an iPad held landscape) and SHOT_QUERY
 //   (extra URL parameters, e.g. tex=grass:acg_Grass004) apply.
 import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
@@ -30,7 +31,8 @@ fs.mkdirSync(out, { recursive: true });
 const base = process.env.SHOT_URL || 'http://localhost:5173/';
 
 const browser = await pw.chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: +(process.env.SHOT_DPR || 1) });
+const [vw, vh] = (process.env.SHOT_SIZE || '1280x720').split('x').map(Number);
+const page = await browser.newPage({ viewport: { width: vw, height: vh }, deviceScaleFactor: +(process.env.SHOT_DPR || 1) });
 page.on('console', (m) => { if (m.type() === 'error') console.log('[page]', m.text()); });
 page.on('pageerror', (e) => console.log('[pageerror]', e.message));
 await page.addInitScript((q) => localStorage.setItem('powerslide.quality', JSON.stringify(q)), quality);

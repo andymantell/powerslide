@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { groundTexture, trackLoad } from './ground.js';
 import { ENV } from './sky.js';
+import { addLampLights, lampsOn } from './lamps.js';
 
 // When it's snowing, needles facing the sky carry a layer of snow.
 const snowOnTop = () => `
@@ -127,19 +128,24 @@ export class Forest {
               '#include <normal_fragment_begin>\n  normal = normalize(vNormal);' + snowOnTop(),
             );
             boostAlpha(s);
+            // Street trees catch the street lights at night.
+            addLampLights(s);
           };
-          mat.customProgramCacheKey = () => `foliage-${ENV.snow}`;
+          mat.customProgramCacheKey = () => `foliage-${ENV.snow}-lamps-${lampsOn()}`;
           this.foliageMats[sp] = mat;
         }),
     );
     this.barkMats = {};
     for (const sp of this.species) {
       const b = BARK[sp] || 'bark';
-      this.barkMats[b] ??= new THREE.MeshStandardMaterial({
+      if (this.barkMats[b]) continue;
+      const bark = (this.barkMats[b] = new THREE.MeshStandardMaterial({
         map: groundTexture(b, 'albedo', renderer),
         normalMap: groundTexture(b, 'normal', renderer),
         roughness: 0.95,
-      });
+      }));
+      bark.onBeforeCompile = (s) => addLampLights(s);
+      bark.customProgramCacheKey = () => `bark-lamps-${lampsOn()}`;
     }
 
     trackLoad(
@@ -185,11 +191,35 @@ export class Forest {
       // from it (crowns needn't be symmetric). The views turn, so x and z both count.
       const bb = fol.boundingBox;
       const w = 2 * Math.max(-bb.min.x, bb.max.x, -bb.min.z, bb.max.z);
-      this.variants.push({ trunk: t, foliage: f, H, W: w, imp: null, map: mat.map, barkMap: barkMat.map });
+      this.variants.push({ sp, trunk: t, foliage: f, H, W: w, imp: null, map: mat.map, barkMap: barkMat.map });
     }
     this.bakeImpostors();
     this.ready = true;
     this.dirty = true;
+    this.plant(this.planted);
+  }
+
+  // Whether a tree of one of these species can be grown here (null: any).
+  grows(species) {
+    return !species || this.species.some((sp) => species.includes(sp));
+  }
+
+  // Trees a level puts in by hand (props such as street trees: see
+  // Props.trees), each { x, y, z, h (height), yaw, species (list, or null
+  // for any) }. Replaces the last lot.
+  plant(list = []) {
+    this.planted = list;
+    if (this.plantedArr) this.remove(this.plantedArr);
+    this.plantedArr = null;
+    if (!this.ready || !list.length) return;
+    const arr = new Float32Array(list.length * 7);
+    list.forEach((t, k) => {
+      const ok = this.variants.map((v, i) => i).filter((i) => !t.species || t.species.includes(this.variants[i].sp));
+      const v = (ok.length ? ok : this.variants.map((_, i) => i))[Math.floor(Math.abs(t.x * 7.3 + t.z * 3.1)) % (ok.length || this.variants.length)];
+      arr.set([t.x, t.y, t.z, t.h / this.variants[v].H, t.yaw, v, 0.35 + ((k * 0.37) % 0.3)], k * 7);
+    });
+    this.plantedArr = arr;
+    this.add(arr);
   }
 
   // Side-on renders of each variant from several sides: colour under flat

@@ -198,6 +198,9 @@ def prickly_pear():
     """Prickly pear: flat green pads stacked every which way, a few red fruit."""
     rng = random.Random(5)
     pads = [(0, 0, 0.3, 0)]
+    # The root pad on the ground, which the rest grow from (without it the
+    # plant hung 30 cm in the air).
+    ball(0.3, 0, 0, 0.3, sx=1.0, sy=0.25, sz=1.25, kind=LEAVES, col='#577f38', segs=8)
     for i in range(12):
         px, py, pz, pa = rng.choice(pads)
         a = pa + rng.uniform(-0.8, 0.8)

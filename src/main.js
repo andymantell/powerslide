@@ -95,6 +95,7 @@ const boulders = new Boulders(scene, renderer, pick(GROUND_SETS, look.ground));
 terrain.boulders = boulders;
 const grass = new Grass(scene, renderer, terrain, Q);
 const props = new Props(scene, renderer, terrain, look.atmosphere);
+props.forest = forest;
 props.mat.userData.uniforms.uNight.value = ENV.night;
 const structures = new Structures(scene, renderer, road, terrain, props, boulders);
 const scenery = new Scenery(road, terrain, props, structures);
